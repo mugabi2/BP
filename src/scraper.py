@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from time import perf_counter
@@ -90,10 +91,25 @@ def login_once(settings: Settings) -> None:
         playwright.stop()
 
 
+def _storage(conn):
+    if isinstance(conn, sqlite3.Connection):
+        from . import db
+        return db
+    from . import postgres_db
+    return postgres_db
+
+
 def collect(settings: Settings, conn, keep_open: bool = False) -> CollectionResult:
-    settings.user_data_dir.mkdir(parents=True, exist_ok=True)
     result = CollectionResult()
-    playwright, context, page = open_context(settings)
+    storage = _storage(conn)
+    if isinstance(conn, sqlite3.Connection):
+        settings.user_data_dir.mkdir(parents=True, exist_ok=True)
+        playwright, context, page = open_context(settings)
+    else:
+        playwright = sync_playwright().start()
+        browser = playwright.chromium.launch(headless=settings.headless, args=["--disable-quic"])
+        context = browser.new_context(viewport={"width": 1366, "height": 900})
+        page = context.new_page()
     try:
         open_results_page(page, settings)
 
@@ -106,11 +122,10 @@ def collect(settings: Settings, conn, keep_open: bool = False) -> CollectionResu
             season_ids = season_ids[1:]
             logging.info("Skipping latest season %s because it may be incomplete.", skipped)
         season_ids = sorted(season_ids, key=int)
-        from .db import season_is_fully_captured
 
         season_ids_to_collect = []
         for season_id in season_ids:
-            if season_is_fully_captured(conn, season_id, settings.matchdays_per_season):
+            if storage.season_is_fully_captured(conn, season_id, settings.matchdays_per_season):
                 logging.info(
                     "Skipping season %s because it is already captured.",
                     season_id,
@@ -128,9 +143,8 @@ def collect(settings: Settings, conn, keep_open: bool = False) -> CollectionResu
             timer_started_at = perf_counter()
             match_results = []
             try:
-                from .db import export_csvs, finish_season_capture, start_season_capture
 
-                start_season_capture(
+                storage.start_season_capture(
                     conn,
                     {
                         "season_id": season_id,
@@ -160,7 +174,7 @@ def collect(settings: Settings, conn, keep_open: bool = False) -> CollectionResu
                 if len(match_results) < expected_matches:
                     errors.append(f"captured {len(match_results)}/{expected_matches} matches")
                 successful = "no" if errors else "yes"
-                finish_season_capture(
+                storage.finish_season_capture(
                     conn,
                     {
                         "season_id": season_id,
@@ -173,7 +187,8 @@ def collect(settings: Settings, conn, keep_open: bool = False) -> CollectionResu
                     },
                 )
                 conn.commit()
-                export_csvs(conn, settings.export_dir)
+                if isinstance(conn, sqlite3.Connection):
+                    storage.export_csvs(conn, settings.export_dir)
                 logging.info(
                     "Season %s finished: matchdays=%s matches=%s successful=%s",
                     season_id,
@@ -184,9 +199,8 @@ def collect(settings: Settings, conn, keep_open: bool = False) -> CollectionResu
             except Exception as exc:
                 conn.rollback()
                 try:
-                    from .db import export_csvs, finish_season_capture
 
-                    finish_season_capture(
+                    storage.finish_season_capture(
                         conn,
                         {
                             "season_id": season_id,
@@ -199,7 +213,8 @@ def collect(settings: Settings, conn, keep_open: bool = False) -> CollectionResu
                         },
                     )
                     conn.commit()
-                    export_csvs(conn, settings.export_dir)
+                    if isinstance(conn, sqlite3.Connection):
+                        storage.export_csvs(conn, settings.export_dir)
                 except Exception:
                     conn.rollback()
                 logging.exception("Failed collecting season %s", season_id)
@@ -224,12 +239,12 @@ def save_matchday_rows(conn, settings: Settings, rows: list[dict]) -> int:
     if not rows:
         return 0
 
-    from .db import export_csvs, upsert_many
-
-    changes = upsert_many(conn, "match_results", rows)
+    storage = _storage(conn)
+    changes = storage.upsert_many(conn, "match_results", rows)
     conn.commit()
     try:
-        export_csvs(conn, settings.export_dir)
+        if isinstance(conn, sqlite3.Connection):
+            storage.export_csvs(conn, settings.export_dir)
     except PermissionError:
         logging.warning(
             "Could not refresh CSV because it is probably open in Excel. "
@@ -294,9 +309,8 @@ def extract_all_matchday_results(
     on_matchday=None,
 ) -> list[dict]:
     rows = []
-    from .db import captured_matchdays
 
-    already_captured = captured_matchdays(conn, season_id)
+    already_captured = _storage(conn).captured_matchdays(conn, season_id)
     for matchday in range(1, settings.matchdays_per_season + 1):
         if matchday in already_captured:
             rows.extend(existing_matchday_rows(conn, season_id, matchday))
@@ -322,8 +336,9 @@ def extract_all_matchday_results(
 
 
 def existing_matchday_rows(conn, season_id: str, matchday: int) -> list[dict]:
+    placeholder = "?" if isinstance(conn, sqlite3.Connection) else "%s"
     existing_rows = conn.execute(
-        """
+        f"""
         SELECT
             season_id,
             matchday,
@@ -335,7 +350,7 @@ def existing_matchday_rows(conn, season_id: str, matchday: int) -> list[dict]:
             fulltime_away_goals,
             captured_at
         FROM match_results
-        WHERE season_id = ? AND matchday = ?
+        WHERE season_id = {placeholder} AND matchday = {placeholder}
         """,
         (season_id, matchday),
     ).fetchall()
