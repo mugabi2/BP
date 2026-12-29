@@ -1,5 +1,7 @@
 # betPawa Virtuals Dataset Collector
 
+Iteration 2 fixture-linked fresh odds, migration, validation, deployment, and rollback are documented in [docs/iteration-2-fresh-odds.md](docs/iteration-2-fresh-odds.md).
+
 This project collects betPawa Virtual English League data for study purposes.
 The VPS results collector uses Playwright to read the public virtual-results pages and stores collected results in PostgreSQL.
 

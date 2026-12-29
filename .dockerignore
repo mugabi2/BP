@@ -14,7 +14,9 @@ logs
 odds
 !data/odds/final_odds/final_odds_master.csv
 outputs
-models
+models/*
+!models/btts_model.joblib
+!models/btts_feature_columns.json
 notebooks
 Match day results
 training-output

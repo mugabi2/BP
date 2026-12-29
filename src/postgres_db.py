@@ -58,6 +58,10 @@ SCHEMA_STATEMENTS = (
 
 def connect(database_url: str):
     conn = psycopg.connect(database_url, row_factory=dict_row)
+    marker = conn.execute("SELECT to_regclass('public.v2_training_dataset') AS relation").fetchone()
+    if marker and marker["relation"]:
+        conn.close()
+        raise RuntimeError("The database uses fresh odds collection. Use collect_fresh.py.")
     for statement in SCHEMA_STATEMENTS:
         conn.execute(statement)
     conn.commit()

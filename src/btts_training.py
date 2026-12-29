@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from uuid import uuid4
 
-from joblib import dump
+from joblib import dump, load
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import (
@@ -44,6 +44,8 @@ from src.training_data import DEFAULT_RESULTS_CSV_PATH, load_training_results
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ODDS_PATH = ROOT / "data" / "odds" / "final_odds" / "final_odds_master.csv"
 DEFAULT_CANDIDATE_OUTPUT_DIR = ROOT / "training-output" / "latest-candidate"
+DEFAULT_PRODUCTION_MODEL_PATH = ROOT / "models" / "btts_model.joblib"
+DEFAULT_PRODUCTION_COLUMNS_PATH = ROOT / "models" / "btts_feature_columns.json"
 
 LIVE_GAP_MATCHDAYS = 2
 PICK_THRESHOLD = 0.65
@@ -120,6 +122,9 @@ class TrainingConfig:
     random_state: int = RANDOM_STATE
     validation_fraction: float = VALIDATION_FRACTION
     use_database_lock: bool = False
+    fresh_dataset: bool = False
+    baseline_model_path: Path = DEFAULT_PRODUCTION_MODEL_PATH
+    baseline_columns_path: Path = DEFAULT_PRODUCTION_COLUMNS_PATH
 
 
 @dataclass
@@ -386,6 +391,8 @@ def make_odds_template(odds_df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
         )
 
     keys = ["home_team", "away_team"]
+    if {"season_id", "target_matchday"}.issubset(odds_df.columns):
+        keys = ["season_id", "target_matchday", "home_team", "away_team"]
     value_columns = [column for column in ODDS_FEATURE_COLUMNS if column in odds_df.columns]
     template = odds_df.groupby(keys, as_index=False)[value_columns].median(numeric_only=True)
     return template, keys
@@ -397,11 +404,13 @@ def build_training_table(
     odds_keys: list[str],
     *,
     live_gap_matchdays: int = LIVE_GAP_MATCHDAYS,
+    target_results_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     records: list[dict[str, Any]] = []
     stats_cache: dict[tuple[str, int], dict[str, Any]] = {}
 
-    for _, match in results_df.iterrows():
+    targets = results_df if target_results_df is None else target_results_df
+    for _, match in targets.iterrows():
         target_matchday = int(match["matchday"])
         cutoff_matchday = target_matchday - live_gap_matchdays
         if cutoff_matchday < 1:
@@ -606,6 +615,39 @@ def fit_candidate_models(
     return trained_models, comparison
 
 
+def evaluate_saved_model_bundle(
+    model_path: Path,
+    columns_path: Path,
+    valid_df: pd.DataFrame,
+    *,
+    pick_threshold: float = PICK_THRESHOLD,
+) -> pd.DataFrame:
+    if not model_path.exists() or not columns_path.exists():
+        raise FileNotFoundError(
+            f"Existing model bundle is incomplete: {model_path}, {columns_path}"
+        )
+    payload = json.loads(columns_path.read_text(encoding="utf-8"))
+    feature_columns = payload.get("feature_columns", payload)
+    if not isinstance(feature_columns, list) or not feature_columns:
+        raise ValueError(f"No feature_columns found in {columns_path}")
+    missing = sorted(set(feature_columns) - set(valid_df.columns))
+    if missing:
+        raise ValueError(
+            "Fresh holdout cannot evaluate the existing model; missing features: "
+            + ", ".join(missing)
+        )
+    model = load(model_path)
+    probability = model.predict_proba(valid_df[feature_columns])[:, 1]
+    prediction = (probability >= 0.5).astype(int)
+    metrics = compute_candidate_metrics(
+        valid_df[TARGET_COLUMN],
+        probability,
+        prediction,
+        pick_threshold=pick_threshold,
+    )
+    return pd.DataFrame([{"model": "ExistingProductionModel", **metrics}])
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
@@ -716,36 +758,45 @@ def run_training(config: TrainingConfig) -> TrainingRunResult:
 
     with lock_context:
         print(f"Loading training data from {config.data_source}...", flush=True)
-        results = load_training_results(
-            csv_path=config.results_csv_path,
-            data_source=config.data_source,
-            database_url=config.database_url,
-        )
+        if config.fresh_dataset:
+            if config.data_source != "postgres":
+                raise ValueError("fresh_dataset training requires PostgreSQL.")
+            from src.fresh_features import build_fresh_feature_table
+            from src.fresh_training_data import load_fresh_training_frames
+
+            frames = load_fresh_training_frames(config.database_url)
+            results = frames.history_results
+            results.attrs["training_data_source"] = "postgres_fresh_odds"
+            training_df = build_fresh_feature_table(results, frames.target_results)
+        else:
+            results = load_training_results(
+                csv_path=config.results_csv_path,
+                data_source=config.data_source,
+                database_url=config.database_url,
+            )
+            odds = load_odds(config.odds_path)
+            odds_template, odds_keys = make_odds_template(odds)
+            training_df = build_training_table(
+                results, odds_template, odds_keys, live_gap_matchdays=config.live_gap_matchdays
+            )
         training_data_source = results.attrs.get(
             "training_data_source", config.data_source
         )
         seasons = int(results["season_id"].nunique())
         print(f"Loaded {len(results)} matches across {seasons} seasons.", flush=True)
 
-        odds = load_odds(config.odds_path)
-        odds_template, odds_keys = make_odds_template(odds)
-        print("Building N-2 feature table...", flush=True)
-        training_df = build_training_table(
-            results,
-            odds_template,
-            odds_keys,
-            live_gap_matchdays=config.live_gap_matchdays,
-        )
+        if config.fresh_dataset:
+            from src.fresh_features import split_fresh_fixture_groups
+
+            train_df, valid_df = split_fresh_fixture_groups(training_df, config.validation_fraction)
+        else:
+            train_df, valid_df = chronological_split(training_df, config.validation_fraction)
         model_features, all_missing_features, feature_summary = select_model_features(
-            training_df
+            train_df if config.fresh_dataset else training_df
         )
         if not model_features:
             raise ValueError("No usable numeric model features were generated.")
 
-        train_df, valid_df = chronological_split(
-            training_df,
-            validation_fraction=config.validation_fraction,
-        )
         print(
             f"Training rows={len(train_df)}, validation rows={len(valid_df)}, "
             f"features={len(model_features)}",
@@ -765,6 +816,15 @@ def run_training(config: TrainingConfig) -> TrainingRunResult:
         valid_pred = selected_bundle["pred"]
         y_valid = valid_df[TARGET_COLUMN]
         threshold_report = evaluate_thresholds_table(y_valid, valid_prob)
+
+        baseline_comparison = None
+        if config.fresh_dataset:
+            baseline_comparison = evaluate_saved_model_bundle(
+                config.baseline_model_path,
+                config.baseline_columns_path,
+                valid_df,
+                pick_threshold=config.pick_threshold,
+            )
 
         print(f"Selected model: {selected_model_name}", flush=True)
         print(model_comparison.to_string(index=False), flush=True)
@@ -792,6 +852,12 @@ def run_training(config: TrainingConfig) -> TrainingRunResult:
         )
         feature_summary_path = config.output_dir / "feature_summary.csv"
         _atomic_write_dataframe(feature_summary_path, feature_summary)
+        baseline_comparison_path = None
+        if baseline_comparison is not None:
+            baseline_comparison_path = config.output_dir / "existing_model_comparison.csv"
+            _atomic_write_dataframe(baseline_comparison_path, baseline_comparison)
+            print("Existing model on the identical V2 holdout:", flush=True)
+            print(baseline_comparison.to_string(index=False), flush=True)
         print(f"Saved candidate model bundle to {config.output_dir}", flush=True)
 
         mlflow_result = log_btts_training_to_mlflow(
@@ -831,6 +897,14 @@ def run_training(config: TrainingConfig) -> TrainingRunResult:
             "selected_metrics": selected_metrics,
             "model_path": str(model_path),
             "columns_path": str(columns_path),
+            "existing_model_comparison_path": (
+                str(baseline_comparison_path) if baseline_comparison_path else None
+            ),
+            "existing_model_metrics": (
+                baseline_comparison.iloc[0].to_dict()
+                if baseline_comparison is not None
+                else None
+            ),
             "mlflow": mlflow_result,
         }
         _atomic_write_text(summary_path, json.dumps(summary, indent=2))

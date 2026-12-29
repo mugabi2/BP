@@ -5,7 +5,7 @@ matplotlib
 pandas
 numpy
 joblib==1.5.3
-scikit-learn==1.9.0
+scikit-learn==1.9.1
 pillow
 pytesseract
 psycopg[binary]==3.2.13

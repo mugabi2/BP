@@ -11,5 +11,6 @@ RUN pip install --no-cache-dir -r requirements-training.txt
 
 COPY src ./src
 COPY data/odds/final_odds/final_odds_master.csv ./data/odds/final_odds/final_odds_master.csv
+COPY models/btts_model.joblib models/btts_feature_columns.json ./models/
 
 CMD ["python", "-m", "src.train_btts"]

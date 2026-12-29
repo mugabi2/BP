@@ -62,6 +62,7 @@ ODDS_FIELDS = BASE_ODDS_FIELDS + ODDS_COLUMNS
 FIXTURE_RE = re.compile(r"^(?P<home>[A-Z]{2,4})\s*(?:-|\u2013)\s*(?P<away>[A-Z]{2,4})$")
 DECIMAL_RE = re.compile(r"\b\d+(?:\.\d{1,3})\b")
 MATCHDAY_RE = re.compile(r"Matchday\s*(?P<matchday>\d+)", re.IGNORECASE)
+SEASON_RE = re.compile(r"Season\s*#?\s*(?P<season_id>\d+)", re.IGNORECASE)
 
 
 @dataclass
@@ -178,11 +179,13 @@ def select_market(page: Page, market: str, delay_ms: int) -> bool:
 def read_page_metadata(page: Page, settings: Settings) -> dict:
     text = page.locator("body").inner_text(timeout=15_000)
     matchday_match = MATCHDAY_RE.search(text)
+    season_match = SEASON_RE.search(text)
     return {
         "source_url": page.url,
         "league_id": settings.league_id,
         "league_name": settings.league_name,
         "matchday": int(matchday_match.group("matchday")) if matchday_match else None,
+        "season_id": season_match.group("season_id") if season_match else None,
         "start_label": read_start_label(text),
     }
 
@@ -211,6 +214,8 @@ def extract_visible_odds(
     captured_at: str,
     metadata: dict,
     market: str,
+    *,
+    include_unpriced: bool = False,
 ) -> list[dict]:
     cards = page.evaluate(
         """
@@ -273,6 +278,8 @@ def extract_visible_odds(
         home_team, away_team = fixture
         if not _valid_fixture(home_team, away_team):
             continue
+        if include_unpriced and not selections:
+            selections = [("", "")]
         for column, odd in selections:
             rows.append(
                 {

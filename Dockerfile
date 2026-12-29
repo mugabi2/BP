@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir -r requirements-collector.txt \
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /ms-playwright
 
-COPY collect_virtuals.py run_collector.py ./
+COPY collect_virtuals.py run_collector.py collect_fresh.py run_fresh_collector.py ./
 COPY src ./src
 
 RUN useradd --create-home --uid 10001 collector \
@@ -20,4 +20,4 @@ RUN useradd --create-home --uid 10001 collector \
 
 USER collector
 
-CMD ["python", "run_collector.py"]
+CMD ["python", "run_fresh_collector.py"]

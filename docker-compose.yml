@@ -132,13 +132,17 @@ services:
       - .env
     environment:
       COLLECTOR_BACKEND: postgres
-      DATABASE_URL: postgresql://${POSTGRES_USER:-bp_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-bp}
+      DATABASE_URL: ""
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-bp_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-bp}
       HEADLESS: "true"
       BROWSER_CHANNEL: ""
       CHROME_PATH: ""
-      COLLECT_TIME: ${COLLECT_TIME:-13:00}
-      COLLECT_TIMEZONE: ${COLLECT_TIMEZONE:-Africa/Kampala}
-      COLLECT_RETRY_SECONDS: ${COLLECT_RETRY_SECONDS:-300}
+      FRESH_COLLECT_INTERVAL_SECONDS: ${FRESH_COLLECT_INTERVAL_SECONDS:-30}
+      COLLECT_RETRY_SECONDS: ${COLLECT_RETRY_SECONDS:-60}
     volumes:
       - ./logs:/app/logs
       - ./data:/app/data
@@ -172,6 +176,32 @@ services:
     volumes:
       - ./training-output:/app/training-output
     command: ["python", "-m", "src.train_btts"]
+
+  trainer-v2:
+    build:
+      context: .
+      dockerfile: Dockerfile.trainer
+    profiles: ["v2-training"]
+    restart: "no"
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-bp_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-bp}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_V2_EXPERIMENT_NAME:-BTTS Fresh Odds Candidates}
+      MLFLOW_REGISTERED_MODEL_NAME: ${MLFLOW_V2_REGISTERED_MODEL_NAME:-btts-predictor-v2-candidate}
+      V2_TRAINING_OUTPUT_DIR: /app/training-output/v2-latest-candidate
+    volumes:
+      - ./training-output:/app/training-output
+    command: ["python", "-m", "src.train_btts_v2"]
 
 volumes:
   bp_postgres_data:
