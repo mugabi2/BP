@@ -61,8 +61,8 @@ ODDS_COLUMNS = [
 ODDS_FIELDS = BASE_ODDS_FIELDS + ODDS_COLUMNS
 FIXTURE_RE = re.compile(r"^(?P<home>[A-Z]{2,4})\s*(?:-|\u2013)\s*(?P<away>[A-Z]{2,4})$")
 DECIMAL_RE = re.compile(r"\b\d+(?:\.\d{1,3})\b")
-MATCHDAY_RE = re.compile(r"Matchday\s*(?P<matchday>\d+)", re.IGNORECASE)
-SEASON_RE = re.compile(r"Season\s*#?\s*(?P<season_id>\d+)", re.IGNORECASE)
+MATCHDAY_RE = re.compile(r"\bMatchday\s*:?\s*(?P<matchday>\d+)\b", re.IGNORECASE)
+SEASON_RE = re.compile(r"\bSeason\s*[:#]?\s*(?P<season_id>\d+)\b", re.IGNORECASE)
 
 
 @dataclass

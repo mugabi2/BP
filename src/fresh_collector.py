@@ -123,7 +123,7 @@ def _capture_completed_results(
         page.wait_for_timeout(settings.action_delay_ms)
         wait_for_matchday_content(page, matchday, settings.page_ready_timeout_ms)
         result_text = _main_results_text(page)
-        if page.url != expected_url or not re.search(rf"\bMatchday\s*:\s*0*{matchday}\b", result_text, re.I):
+        if page.url != expected_url or not re.search(rf"\bMatchday\s*:?\s*0*{matchday}\b", result_text, re.I):
             logging.warning("Unable to verify result page for season %s matchday %s", season_id, matchday)
             continue
         result_capture = now_iso()
